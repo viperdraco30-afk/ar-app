@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VR/AR Hologram Platform</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #0d1a1a; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        canvas { display: block; }
+
+        /* Interfaz mejorada */
+        #menu {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            background: rgba(0, 20, 20, 0.8);
+            backdrop-filter: blur(10px);
+            color: #00ffff;
+            padding: 20px;
+            border-radius: 12px;
+            z-index: 1001;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            border: 1px solid #00ffff;
+            box-shadow: 0 0 20px rgba(0, 255, 255, 0.2);
+            width: 280px;
+            max-height: 85vh;
+            transition: all 0.3s ease;
+        }
+
+        #menu.minimized { height: 45px; overflow: hidden; padding: 10px 20px; }
+        .header { display: flex; justify-content: space-between; align-items: center; }
+        .control-row { display: flex; flex-direction: column; gap: 5px; }
+        
+        button {
+            background: rgba(0, 255, 255, 0.1);
+            border: 1px solid #00ffff;
+            color: #00ffff;
+            padding: 10px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: 0.2s;
+        }
+        button:hover { background: rgba(0, 255, 255, 0.3); }
+
+        input[type="range"] { width: 100%; accent-color: #00ffff; }
+        label { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 1px; }
+
+        /* Contenedor de botones XR */
+        #xr-interface {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            margin-top: 10px;
+        }
+        /* Estilo forzado para los botones de Three.js */
+        #ARButton, #VRButton { 
+            position: static !important; 
+            width: 100% !important; 
+            margin: 0 !important;
+            opacity: 1 !important;
+            background: rgba(0, 255, 255, 0.2) !important;
+            border: 1px solid #00ffff !important;
+            color: #00ffff !important;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="menu">
+        <div class="header">
+            <h2>HOLO-LOADER</h2>
+            <button id="minBtn" style="border:none; background:none; font-size:20px;">−</button>
+        </div>
+
+        <div class="control-row">
+            <label>Cargar STL</label>
+            <input type="file" id="stlInput" accept=".stl">
+        </div>
+
+        <div class="control-row">
+            <label>Escala</label>
+            <input type="range" id="scaleRange" min="0.01" max="2" step="0.01" value="0.5">
+        </div>
+
+        <div class="control-row">
+            <label>Color Holograma</label>
+            <input type="color" id="colorPicker" value="#00ffff" style="width:100%; border:none; height:30px; background:none;">
+        </div>
+
+        <button id="wireframeBtn">Alternar Wireframe</button>
+        <button id="moveBtn">Modo Movimiento: OFF</button>
+
+        <div id="xr-interface">
+            <button id="stereoBtn">Split Screen (No XR)</button>
+        </div>
+    </div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { VRButton } from 'three/addons/webxr/VRButton.js';
+        import { ARButton } from 'three/addons/webxr/ARButton.js';
+        import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { StereoEffect } from 'three/addons/effects/StereoEffect.js';
+        import { TransformControls } from 'three/addons/controls/TransformControls.js';
+
+        let scene, camera, renderer, controls, stereo, transform;
+        let model = null;
+        let isStereo = false;
+
+        init();
+
+        function init() {
+            scene = new THREE.Scene();
+            
+            camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 1000);
+            // Posición inicial: un poco elevados para ver el suelo
+            camera.position.set(0, 1.6, 2); 
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.xr.enabled = true; // Activa WebXR
+            document.body.appendChild(renderer.domElement);
+
+            // Luz ambiental fuerte para AR y direccional para sombras
+            scene.add(new THREE.AmbientLight(0xffffff, 1.5));
+            const sun = new THREE.DirectionalLight(0xffffff, 1);
+            sun.position.set(5, 10, 5);
+            scene.add(sun);
+
+            // Suelo de referencia (solo visible en modo normal/VR)
+            const grid = new THREE.GridHelper(20, 20, 0x00ffff, 0x111111);
+            scene.add(grid);
+
+            // Controles
+            controls = new OrbitControls(camera, renderer.domElement);
+            controls.target.set(0, 0.8, 0);
+            controls.update();
+
+            transform = new TransformControls(camera, renderer.domElement);
+            scene.add(transform);
+            transform.addEventListener('dragging-changed', (e) => controls.enabled = !e.value);
+
+            stereo = new StereoEffect(renderer);
+
+            // --- CONFIGURACIÓN XR ---
+            const xrContainer = document.getElementById('xr-interface');
+            
+            // AR Button: Configuramos para que use la cámara real
+            xrContainer.appendChild(ARButton.createButton(renderer, {
+                requiredFeatures: ['hit-test'], // Opcional: para detectar superficies reales
+                optionalFeatures: ['dom-overlay'],
+                domOverlay: { root: document.body }
+            }));
+
+            // VR Button: Configuramos 'local-floor' para que el modelo sea inmersivo y fijo
+            xrContainer.appendChild(VRButton.createButton(renderer, {
+                requiredFeatures: ['local-floor'] 
+            }));
+
+            setupUI();
+            renderer.setAnimationLoop(render);
+        }
+
+        function setupUI() {
+            document.getElementById('stlInput').addEventListener('change', loadSTL);
+            document.getElementById('scaleRange').addEventListener('input', (e) => {
+                if(model) model.scale.setScalar(parseFloat(e.target.value));
+            });
+            document.getElementById('colorPicker').addEventListener('input', (e) => {
+                if(model) model.material.color.set(e.target.value);
+            });
+            document.getElementById('wireframeBtn').addEventListener('click', () => {
+                if(model) model.material.wireframe = !model.material.wireframe;
+            });
+            document.getElementById('moveBtn').addEventListener('click', (e) => {
+                if(!model) return;
+                if(transform.object) {
+                    transform.detach();
+                    e.target.textContent = "Modo Movimiento: OFF";
+                } else {
+                    transform.attach(model);
+                    e.target.textContent = "Modo Movimiento: ON";
+                }
+            });
+            document.getElementById('minBtn').addEventListener('click', () => {
+                document.getElementById('menu').classList.toggle('minimized');
+            });
+            document.getElementById('stereoBtn').addEventListener('click', () => {
+                isStereo = !isStereo;
+                renderer.xr.enabled = !isStereo;
+            });
+        }
+
+        function loadSTL(e) {
+            const file = e.target.files[0];
+            const reader = new FileReader();
+            reader.onload = (event) => {
+                const geometry = new STLLoader().parse(event.target.result);
+                if(model) scene.remove(model);
+                
+                const material = new THREE.MeshStandardMaterial({ 
+                    color: 0x00ffff, 
+                    metalness: 0.7, 
+                    roughness: 0.2,
+                    transparent: true,
+                    opacity: 0.8
+                });
+                
+                model = new THREE.Mesh(geometry, material);
+                
+                // Ajustar posición inicial para que no aparezca bajo el suelo
+                geometry.computeBoundingBox();
+                const center = new THREE.Vector3();
+                geometry.boundingBox.getCenter(center);
+                geometry.translate(-center.x, -center.y, -center.z);
+                
+                const size = new THREE.Vector3();
+                geometry.boundingBox.getSize(size);
+                model.position.y = (size.y * parseFloat(document.getElementById('scaleRange').value)) / 2;
+
+                scene.add(model);
+            };
+            reader.readAsArrayBuffer(file);
+        }
+
+        function render() {
+            if (isStereo) {
+                stereo.render(scene, camera);
+            } else {
+                renderer.render(scene, camera);
+            }
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
